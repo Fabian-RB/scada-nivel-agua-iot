@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HMI / SCADA — Control de Nivel de Agua IoT</title>
+  <!-- Cliente MQTT.js con respaldo automático de CDN -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"
+          onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/mqtt/dist/mqtt.min.js';"></script>
+  <style>
+    :root {
+      --bg-app: #0b111a;
+      --bg-panel: #131c2b;
+      --bg-card: #192436;
+      --border-subtle: #26354d;
+      --text-main: #e2e8f0;
+      --text-muted: #8b9bb4;
+      --accent-cyan: #06b6d4;
+      --accent-blue: #3b82f6;
+      --ok-green: #10b981;
+      --warn-amber: #f59e0b;
+      --crit-red: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    }
+
+    body {
+      background-color: var(--bg-app);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Barra Superior SCADA */
+    header {
+      background-color: var(--bg-panel);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0.9rem 1.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-badge {
+      background: rgba(6, 182, 212, 0.15);
+      border: 1px solid var(--accent-cyan);
+      color: var(--accent-cyan);
+      padding: 0.25rem 0.6rem;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 0.8rem;
+      letter-spacing: 0.06em;
+    }
+
+    .brand h1 {
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .conn-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    select, input[type="number"] {
+      background: var(--bg-app);
+      color: var(--text-main);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 0.4rem 0.65rem;
+      font-size: 0.85rem;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.4rem 0.85rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid var(--crit-red);
+      color: var(--crit-red);
+    }
+
+    .status-pill.online {
+      background: rgba(16, 185, 129, 0.15);
+      border-color: var(--ok-green);
+      color: var(--ok-green);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    /* Banner de Alarma Crítica */
+    .alarm-banner {
+      margin: 1rem 1.5rem 0;
+      padding: 0.75rem 1.2rem;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      color: var(--ok-green);
+      transition: all 0.25s ease;
+    }
+
+    .alarm-banner.crit-low {
+      background: rgba(245, 158, 11, 0.18);
+      border-color: var(--warn-amber);
+      color: #fcd34d;
+      animation: pulseAlert 1s infinite alternate;
+    }
+
+    .alarm-banner.crit-high {
+      background: rgba(239, 68, 68, 0.2);
+      border-color: var(--crit-red);
+      color: #fca5a5;
+      animation: pulseAlert 0.7s infinite alternate;
+    }
+
+    @keyframes pulseAlert {
+      from { opacity: 0.82; }
+      to   { opacity: 1; box-shadow: 0 0 18px rgba(239, 68, 68, 0.35); }
+    }
+
+    /* Cuadrícula Principal */
+    main {
+      padding: 1.25rem 1.5rem 2rem;
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 1.25rem;
+      max-width: 1380px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 960px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.1rem;
+    }
+
+    .panel-title {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 0.6rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Contenedor SVG del Tanque */
+    .synoptic-box {
+      background: radial-gradient(circle at center, #142033 0%, #0d1420 100%);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 1rem;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    svg#tankSvg {
+      width: 100%;
+      max-width: 440px;
+      height: auto;
+    }
+
+    /* Transiciones fluidas del nivel de agua */
+    #waterRect, #waterWaveGroup, #lineLmaxGroup, #lineLminGroup {
+      transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+                  y 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+                  height 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes waveFlow {
+      0%   { transform: translateX(0px); }
+      100% { transform: translateX(-40px); }
+    }
+
+    .wave-anim {
+      animation: waveFlow 2.4s linear infinite;
+    }
+
+    @keyframes spinImpeller {
+      from { transform: rotate(0deg); }
+      to   { transform: rotate(360deg); }
+    }
+
+    .impeller-spinning {
+      transform-origin: 48px 66px;
+      animation: spinImpeller 0.8s linear infinite;
+    }
+
+    /* Tarjetas KPI */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.75rem;
+    }
+
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 0.8rem;
+    }
+
+    .kpi-label {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-bottom: 0.3rem;
+    }
+
+    .kpi-value {
+      font-size: 1.35rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Controles de Operación */
+    .control-block {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .mode-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+      background: var(--bg-app);
+      padding: 0.3rem;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .btn {
+      border: none;
+      border-radius: 6px;
+      padding: 0.65rem 1rem;
+      font-weight: 600;
+      font-size: 0.88rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .btn-mode {
+      background: transparent;
+      color: var(--text-muted);
+    }
+
+    .btn-mode.active {
+      background: var(--accent-blue);
+      color: #fff;
+      box-shadow: 0 2px 8px rgba(59, 130, 246, 0.35);
+    }
+
+    .btn-pump {
+      width: 100%;
+      padding: 0.85rem;
+      font-size: 0.95rem;
+      letter-spacing: 0.03em;
+      background: #233147;
+      color: var(--text-main);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .btn-pump.running {
+      background: rgba(16, 185, 129, 0.2);
+      border-color: var(--ok-green);
+      color: var(--ok-green);
+    }
+
+    .btn-pump:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+      filter: grayscale(0.6);
+    }
+
+    .btn-apply {
+      background: var(--accent-cyan);
+      color: #06121e;
+      font-weight: 700;
+    }
+
+    .btn-apply:hover {
+      filter: brightness(1.1);
+    }
+
+    /* Sliders Histéresis */
+    .slider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .slider-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.85rem;
+    }
+
+    .slider-controls {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent-cyan);
+      cursor: pointer;
+    }
+
+    .plc-badge {
+      font-size: 0.72rem;
+      color: var(--accent-cyan);
+      background: rgba(6, 182, 212, 0.12);
+      padding: 0.15rem 0.45rem;
+      border-radius: 4px;
+    }
+
+    .validation-msg {
+      font-size: 0.78rem;
+      color: var(--warn-amber);
+      min-height: 1.1rem;
+    }
+
+    /* Consola de Eventos SCADA */
+    .event-log {
+      background: #080d14;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 0.65rem 0.8rem;
+      height: 120px;
+      overflow-y: auto;
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 0.76rem;
+      color: #94a3b8;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .log-entry span.ts { color: var(--accent-cyan); }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <span class="brand-badge">SCADA / HMI</span>
+      <h1>Estación de Bombeo TK-101</h1>
+    </div>
+
+    <div class="conn-bar">
+      <select id="wsProtocol" title="Protocolo WebSocket MQTT">
+        <option value="wss://broker.hivemq.com:8884/mqtt" selected>HiveMQ WSS (8884 TLS)</option>
+        <option value="ws://broker.hivemq.com:8000/mqtt">HiveMQ WS (8000)</option>
+      </select>
+      <button class="btn btn-apply" id="btnReconnect" style="padding: 0.4rem 0.8rem; font-size: 0.8rem;">Conectar</button>
+      <div id="connStatus" class="status-pill">
+        <span class="dot"></span>
+        <span id="connText">DESCONECTADO</span>
+      </div>
+    </div>
+  </header>
+
+  <div id="alarmBanner" class="alarm-banner">
+    <span id="alarmText">ESTADO DEL PROCESO: NORMAL — Esperando telemetría del PLC ESP32...</span>
+    <span id="lastUpdate" style="font-size: 0.78rem; opacity: 0.85;">--:--:--</span>
+  </div>
+
+  <main>
+    <!-- COLUMNA IZQUIERDA: SINÓPTICO Y TELEMETRÍA -->
+    <section class="panel">
+      <div class="panel-title">
+        <span>Sinóptico de Proceso en Tiempo Real</span>
+        <span style="color: var(--accent-cyan);">TAG: TK-101 / P-101</span>
+      </div>
+
+      <div class="synoptic-box">
+        <svg id="tankSvg" viewBox="0 0 380 330" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <!-- Recorte interior del tanque transparente -->
+            <clipPath id="tankInteriorClip">
+              <rect x="112" y="42" width="156" height="246" rx="10" />
+            </clipPath>
+
+            <!-- Degradado del fluido -->
+            <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.88" />
+              <stop offset="100%" stop-color="#0284c7" stop-opacity="0.95" />
+            </linearGradient>
+          </defs>
+
+          <!-- Tubería de entrada (Izquierda -> Tanque) -->
+          <path d="M 48 66 L 112 66" stroke="#334155" stroke-width="10" fill="none" />
+          <path id="inletFlowPipe" d="M 48 66 L 112 66" stroke="#10b981" stroke-width="4" stroke-dasharray="8 6" fill="none" opacity="0" />
+
+          <!-- Bomba Centrífuga P-101 -->
+          <g id="pumpSymbol">
+            <circle cx="48" cy="66" r="20" fill="#1e293b" stroke="#64748b" stroke-width="3" id="pumpBody" />
+            <g id="pumpImpeller">
+              <line x1="36" y1="66" x2="60" y2="66" stroke="#94a3b8" stroke-width="2.5" />
+              <line x1="48" y1="54" x2="48" y2="78" stroke="#94a3b8" stroke-width="2.5" />
+            </g>
+            <text x="48" y="102" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="700">P-101</text>
+          </g>
+
+          <!-- Tubería de salida / consumo (Tanque -> Derecha) -->
+          <path d="M 268 272 L 345 272" stroke="#334155" stroke-width="10" fill="none" />
+          <path id="outletFlowPipe" d="M 268 272 L 345 272" stroke="#f59e0b" stroke-width="4" stroke-dasharray="6 6" fill="none" opacity="0.2" />
+          <text x="312" y="256" text-anchor="middle" fill="#94a3b8" font-size="10" font-weight="600">CONSUMO</text>
+
+          <!-- Interior del Tanque (Agua + Onda) -->
+          <g clip-path="url(#tankInteriorClip)">
+            <rect x="112" y="42" width="156" height="246" fill="#09101a" />
+            <!-- Bloque de agua -->
+            <rect id="waterRect" x="112" y="165" width="156" height="123" fill="url(#waterGrad)" />
+            <!-- Onda superficial -->
+            <g id="waterWaveGroup" transform="translate(0, 165)">
+              <path class="wave-anim"
+                    d="M 110 0 Q 130 -6 150 0 T 190 0 T 230 0 T 270 0 T 310 0 L 310 12 L 110 12 Z"
+                    fill="#7dd3fc" opacity="0.65" />
+            </g>
+          </g>
+
+          <!-- Marcador Dinámico L_max -->
+          <g id="lineLmaxGroup" transform="translate(0, 91)">
+            <line x1="106" y1="0" x2="274" y2="0" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="5 3" />
+            <text id="svgLmaxLabel" x="278" y="4" fill="#38bdf8" font-size="10" font-weight="700">L_max 80%</text>
+          </g>
+
+          <!-- Marcador Dinámico L_min -->
+          <g id="lineLminGroup" transform="translate(0, 226)">
+            <line x1="106" y1="0" x2="274" y2="0" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 3" />
+            <text id="svgLminLabel" x="278" y="4" fill="#f59e0b" font-size="10" font-weight="700">L_min 25%</text>
+          </g>
+
+          <!-- Carcasa Transparente del Tanque -->
+          <rect x="110" y="40" width="160" height="250" rx="12" fill="none" stroke="#64748b" stroke-width="3" />
+
+          <!-- Regla Graduada -->
+          <g fill="#64748b" font-size="10" text-anchor="end">
+            <text x="102" y="46">100%</text>
+            <text x="102" y="107">75%</text>
+            <text x="102" y="169">50%</text>
+            <text x="102" y="230">25%</text>
+            <text x="102" y="291">0%</text>
+          </g>
+
+          <!-- Lectura Digital Central sobre el Tanque -->
+          <rect x="142" y="146" width="96" height="36" rx="6" fill="rgba(11, 17, 26, 0.78)" stroke="#334155" stroke-width="1" />
+          <text id="svgLevelText" x="190" y="170" text-anchor="middle" fill="#ffffff" font-size="18" font-weight="700">50.0%</text>
+        </svg>
+      </div>
+
+      <!-- KPIs Numéricos -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Nivel Actual</div>
+          <div class="kpi-value" id="kpiNivel" style="color: var(--accent-cyan);">50.0 %</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Caudal Salida (Pot)</div>
+          <div class="kpi-value" id="kpiConsumo" style="color: var(--warn-amber);">0.00 %/s</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Estado Bomba</div>
+          <div class="kpi-value" id="kpiBomba" style="color: var(--text-muted);">APAGADA</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COLUMNA DERECHA: PANEL DE MANDO Y CONSIGNAS -->
+    <section class="panel">
+      <div class="panel-title">
+        <span>Mando de Operación y Parámetros PID/Histéresis</span>
+      </div>
+
+      <!-- 1. Selector de Modo -->
+      <div class="control-block">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <strong style="font-size: 0.9rem;">1. Modo de Control del PLC</strong>
+          <span class="plc-badge" id="plcModeBadge">PLC: AUTO</span>
+        </div>
+
+        <div class="mode-switch">
+          <button id="btnModeAuto" class="btn btn-mode active">AUTOMÁTICO (Histéresis)</button>
+          <button id="btnModeManual" class="btn btn-mode">MANUAL (Operador)</button>
+        </div>
+      </div>
+
+      <!-- 2. Accionamiento Manual de Bomba -->
+      <div class="control-block">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <strong style="font-size: 0.9rem;">2. Accionamiento Manual de Bomba (P-101)</strong>
+          <span id="interlockTag" style="font-size: 0.74rem; color: var(--warn-amber);">BLOQUEADO EN AUTO</span>
+        </div>
+
+        <button id="btnTogglePump" class="btn btn-pump" disabled>
+          BOMBA APAGADA — PULSE PARA ENCENDER
+        </button>
+      </div>
+
+      <!-- 3. Configuración de Límites de Histéresis -->
+      <div class="control-block">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <strong style="font-size: 0.9rem;">3. Consignas de Histéresis (Automático)</strong>
+          <span class="plc-badge" id="plcLimitsBadge">PLC: 25% — 80%</span>
+        </div>
+
+        <!-- L_min -->
+        <div class="slider-row">
+          <div class="slider-header">
+            <label for="rangeMin">Límite Inferior Arranque (<strong>L_min</strong>)</label>
+            <span>%</span>
+          </div>
+          <div class="slider-controls">
+            <input type="range" id="rangeMin" min="5" max="90" step="1" value="25" />
+            <input type="number" id="numMin" min="5" max="90" step="1" value="25" style="width: 72px;" />
+          </div>
+        </div>
+
+        <!-- L_max -->
+        <div class="slider-row">
+          <div class="slider-header">
+            <label for="rangeMax">Límite Superior Parada (<strong>L_max</strong>)</label>
+            <span>%</span>
+          </div>
+          <div class="slider-controls">
+            <input type="range" id="rangeMax" min="10" max="95" step="1" value="80" />
+            <input type="number" id="numMax" min="10" max="95" step="1" value="80" style="width: 72px;" />
+          </div>
+        </div>
+
+        <div id="validationMsg" class="validation-msg"></div>
+
+        <button id="btnApplyLimits" class="btn btn-apply">
+          Actualizar Límites en ESP32
+        </button>
+      </div>
+
+      <!-- 4. Registro de Eventos -->
+      <div>
+        <div class="panel-title" style="margin-bottom: 0.45rem;">
+          <span>Registro de Comunicaciones MQTT</span>
+        </div>
+        <div id="eventLog" class="event-log"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // =========================================================================
+    // CONFIGURACIÓN DE TÓPICOS (Idénticos al firmware del ESP32)
+    // =========================================================================
+    const TOPIC_TELEMETRIA = "iot/scada/tanque_nivel_01/telemetria";
+    const TOPIC_COMANDO    = "iot/scada/tanque_nivel_01/comando";
+
+    let client = null;
+    let estadoActual = {
+      nivel: 50.0,
+      consumo: 0.0,
+      bomba: false,
+      modo: "AUTO",
+      l_min: 25,
+      l_max: 80,
+      alarma: "OK"
+    };
+
+    let usuarioEditandoLimites = false;
+
+    // Referencias DOM
+    const elConnStatus   = document.getElementById("connStatus");
+    const elConnText     = document.getElementById("connText");
+    const elAlarmBanner  = document.getElementById("alarmBanner");
+    const elAlarmText    = document.getElementById("alarmText");
+    const elLastUpdate   = document.getElementById("lastUpdate");
+
+    const elWaterRect    = document.getElementById("waterRect");
+    const elWaterWave    = document.getElementById("waterWaveGroup");
+    const elLineLmax     = document.getElementById("lineLmaxGroup");
+    const elLineLmin     = document.getElementById("lineLminGroup");
+    const elSvgLmaxLabel = document.getElementById("svgLmaxLabel");
+    const elSvgLminLabel = document.getElementById("svgLminLabel");
+    const elSvgLevelText = document.getElementById("svgLevelText");
+
+    const elPumpBody     = document.getElementById("pumpBody");
+    const elPumpImpeller = document.getElementById("pumpImpeller");
+    const elInletPipe    = document.getElementById("inletFlowPipe");
+    const elOutletPipe   = document.getElementById("outletFlowPipe");
+
+    const elKpiNivel     = document.getElementById("kpiNivel");
+    const elKpiConsumo   = document.getElementById("kpiConsumo");
+    const elKpiBomba     = document.getElementById("kpiBomba");
+
+    const btnModeAuto    = document.getElementById("btnModeAuto");
+    const btnModeManual  = document.getElementById("btnModeManual");
+    const btnTogglePump  = document.getElementById("btnTogglePump");
+    const elInterlockTag = document.getElementById("interlockTag");
+    const elPlcModeBadge = document.getElementById("plcModeBadge");
+    const elPlcLimits    = document.getElementById("plcLimitsBadge");
+
+    const rangeMin       = document.getElementById("rangeMin");
+    const numMin         = document.getElementById("numMin");
+    const rangeMax       = document.getElementById("rangeMax");
+    const numMax         = document.getElementById("numMax");
+    const elValidation   = document.getElementById("validationMsg");
+    const btnApplyLimits = document.getElementById("btnApplyLimits");
+    const elEventLog     = document.getElementById("eventLog");
+
+    // =========================================================================
+    // UTILIDAD DE REGISTRO EN CONSOLA SCADA
+    // =========================================================================
+    function logEvent(msg) {
+      const now = new Date().toLocaleTimeString("es-CL", { hour12: false });
+      const line = document.createElement("div");
+      line.className = "log-entry";
+      line.innerHTML = `<span class="ts">[${now}]</span> ${msg}`;
+      elEventLog.prepend(line);
+      if (elEventLog.children.length > 40) {
+        elEventLog.removeChild(elEventLog.lastChild);
+      }
+    }
+
+    // =========================================================================
+    // CONEXIÓN MQTT VÍA WEBSOCKETS
+    // =========================================================================
+    function conectarBroker() {
+      if (client) {
+        try { client.end(true); } catch (e) {}
+      }
+
+      const brokerUrl = document.getElementById("wsProtocol").value;
+      const clientId = "WEB_SCADA_" + Math.random().toString(16).substring(2, 10);
+
+      elConnStatus.classList.remove("online");
+      elConnText.textContent = "CONECTANDO...";
+      logEvent(`Conectando a ${brokerUrl}...`);
+
+      client = mqtt.connect(brokerUrl, {
+        clientId: clientId,
+        clean: true,
+        connectTimeout: 8000,
+        reconnectPeriod: 3000
+      });
+
+      client.on("connect", () => {
+        elConnStatus.classList.add("online");
+        elConnText.textContent = "ONLINE";
+        logEvent("Conectado al bróker MQTT. Suscribiendo telemetría...");
+        client.subscribe(TOPIC_TELEMETRIA, (err) => {
+          if (!err) logEvent(`Suscrito a ${TOPIC_TELEMETRIA}`);
+        });
+      });
+
+      client.on("message", (topic, payload) => {
+        if (topic !== TOPIC_TELEMETRIA) return;
+        try {
+          const data = JSON.parse(payload.toString());
+          actualizarInterfaz(data);
+        } catch (err) {
+          logEvent("Error al decodificar JSON de telemetría.");
+        }
+      });
+
+      client.on("offline", () => {
+        elConnStatus.classList.remove("online");
+        elConnText.textContent = "DESCONECTADO";
+      });
+
+      client.on("error", (err) => {
+        logEvent(`Error MQTT: ${err.message}`);
+      });
+    }
+
+    function enviarComando(objetoComando) {
+      if (!client || !client.connected) {
+        logEvent("No conectado al bróker: comando descartado.");
+        return;
+      }
+      const jsonStr = JSON.stringify(objetoComando);
+      client.publish(TOPIC_COMANDO, jsonStr);
+      logEvent(`CMD TX -> ${jsonStr}`);
+    }
+
+    // =========================================================================
+    // RENDERIZADO EN TIEMPO REAL DEL SINÓPTICO Y CONTROLES
+    // =========================================================================
+    function actualizarInterfaz(data) {
+      estadoActual = { ...estadoActual, ...data };
+
+      const nivel   = Math.max(0, Math.min(100, Number(estadoActual.nivel) || 0));
+      const consumo = Number(estadoActual.consumo) || 0;
+      const bomba   = Boolean(estadoActual.bomba);
+      const modo    = (estadoActual.modo || "AUTO").toUpperCase();
+      const lMin    = Number(estadoActual.l_min) || 25;
+      const lMax    = Number(estadoActual.l_max) || 80;
+      const alarma  = estadoActual.alarma || "OK";
+
+      // 1. Geometría del tanque SVG (interior y=42 hasta y=288 -> altura = 246px)
+      const maxH = 246;
+      const baseY = 288;
+      const waterH = (nivel / 100) * maxH;
+      const waterY = baseY - waterH;
+
+      elWaterRect.setAttribute("y", waterY.toFixed(1));
+      elWaterRect.setAttribute("height", waterH.toFixed(1));
+      elWaterWave.setAttribute("transform", `translate(0, ${waterY.toFixed(1)})`);
+      elSvgLevelText.textContent = `${nivel.toFixed(1)}%`;
+
+      // Líneas dinámicas L_min y L_max en el tanque
+      const yMax = baseY - (lMax / 100) * maxH;
+      const yMin = baseY - (lMin / 100) * maxH;
+      elLineLmax.setAttribute("transform", `translate(0, ${yMax.toFixed(1)})`);
+      elLineLmin.setAttribute("transform", `translate(0, ${yMin.toFixed(1)})`);
+      elSvgLmaxLabel.textContent = `L_max ${lMax}%`;
+      elSvgLminLabel.textContent = `L_min ${lMin}%`;
+
+      // 2. Animación de Bomba y Flujos
+      if (bomba) {
+        elPumpBody.setAttribute("stroke", "#10b981");
+        elPumpImpeller.classList.add("impeller-spinning");
+        elInletPipe.setAttribute("opacity", "1");
+        elKpiBomba.textContent = "ENCENDIDA";
+        elKpiBomba.style.color = "var(--ok-green)";
+      } else {
+        elPumpBody.setAttribute("stroke", "#64748b");
+        elPumpImpeller.classList.remove("impeller-spinning");
+        elInletPipe.setAttribute("opacity", "0");
+        elKpiBomba.textContent = "APAGADA";
+        elKpiBomba.style.color = "var(--text-muted)";
+      }
+
+      elOutletPipe.setAttribute("opacity", consumo > 0.05 ? "0.95" : "0.15");
+
+      // 3. KPIs y Marcas de Tiempo
+      elKpiNivel.textContent = `${nivel.toFixed(1)} %`;
+      elKpiConsumo.textContent = `${consumo.toFixed(2)} %/s`;
+      elLastUpdate.textContent = new Date().toLocaleTimeString("es-CL", { hour12: false });
+
+      // 4. Banner de Alarmas
+      elAlarmBanner.classList.remove("crit-low", "crit-high");
+      if (alarma === "CRITICO_BAJO") {
+        elAlarmBanner.classList.add("crit-low");
+        elAlarmText.textContent = `ALERTA CRÍTICA: NIVEL BAJO (${nivel.toFixed(1)}%) — Riesgo de cavitación en bomba`;
+      } else if (alarma === "CRITICO_ALTO") {
+        elAlarmBanner.classList.add("crit-high");
+        elAlarmText.textContent = `ALARMA CRÍTICA: NIVEL ALTO (${nivel.toFixed(1)}%) — Riesgo de rebalse del tanque`;
+      } else {
+        elAlarmText.textContent = `ESTADO DEL PROCESO: NORMAL — Operando dentro de parámetros seguros`;
+      }
+
+      // 5. Sincronización de Modo e Interbloqueo Manual
+      elPlcModeBadge.textContent = `PLC: ${modo}`;
+      if (modo === "AUTO") {
+        btnModeAuto.classList.add("active");
+        btnModeManual.classList.remove("active");
+        btnTogglePump.disabled = true;
+        elInterlockTag.textContent = "BLOQUEADO EN AUTO";
+        elInterlockTag.style.color = "var(--warn-amber)";
+      } else {
+        btnModeManual.classList.add("active");
+        btnModeAuto.classList.remove("active");
+        btnTogglePump.disabled = false;
+        elInterlockTag.textContent = "HABILITADO (MANDO LOCAL)";
+        elInterlockTag.style.color = "var(--ok-green)";
+      }
+
+      if (bomba) {
+        btnTogglePump.classList.add("running");
+        btnTogglePump.textContent = "BOMBA ENCENDIDA — PULSE PARA APAGAR";
+      } else {
+        btnTogglePump.classList.remove("running");
+        btnTogglePump.textContent = "BOMBA APAGADA — PULSE PARA ENCENDER";
+      }
+
+      // 6. Sincronización de Consignas L_min / L_max (si no están en edición)
+      elPlcLimits.textContent = `PLC: ${lMin}% — ${lMax}%`;
+      if (!usuarioEditandoLimites) {
+        rangeMin.value = lMin;
+        numMin.value   = lMin;
+        rangeMax.value = lMax;
+        numMax.value   = lMax;
+      }
+    }
+
+    // =========================================================================
+    // EVENTOS DE INTERFAZ DE OPERADOR
+    // =========================================================================
+    document.getElementById("btnReconnect").addEventListener("click", conectarBroker);
+
+    btnModeAuto.addEventListener("click", () => {
+      enviarComando({ modo: "AUTO" });
+    });
+
+    btnModeManual.addEventListener("click", () => {
+      enviarComando({ modo: "MANUAL" });
+    });
+
+    btnTogglePump.addEventListener("click", () => {
+      if (estadoActual.modo !== "MANUAL") return;
+      enviarComando({ bomba: !estadoActual.bomba });
+    });
+
+    // Sincronización bidireccional slider <-> input numérico
+    function enlazarControlLimite(slider, inputNum) {
+      slider.addEventListener("input", () => {
+        usuarioEditandoLimites = true;
+        inputNum.value = slider.value;
+        validarConsignas();
+      });
+      inputNum.addEventListener("input", () => {
+        usuarioEditandoLimites = true;
+        slider.value = inputNum.value;
+        validarConsignas();
+      });
+    }
+
+    enlazarControlLimite(rangeMin, numMin);
+    enlazarControlLimite(rangeMax, numMax);
+
+    function validarConsignas() {
+      const vMin = Number(numMin.value);
+      const vMax = Number(numMax.value);
+
+      if (vMin < 5 || vMax > 95) {
+        elValidation.textContent = "Rango permitido: L_min >= 5% y L_max <= 95%.";
+        return false;
+      }
+      if (vMax - vMin < 5) {
+        elValidation.textContent = "Histéresis mínima requerida: L_max debe superar a L_min en al menos 5%.";
+        return false;
+      }
+      elValidation.textContent = "";
+      return true;
+    }
+
+    btnApplyLimits.addEventListener("click", () => {
+      if (!validarConsignas()) return;
+      const vMin = Number(numMin.value);
+      const vMax = Number(numMax.value);
+      usuarioEditandoLimites = false;
+      enviarComando({ l_min: vMin, l_max: vMax });
+    });
+
+    // Arranque automático al cargar la página
+    window.addEventListener("DOMContentLoaded", conectarBroker);
+  </script>
+</body>
+</html>
